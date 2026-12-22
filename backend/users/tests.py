@@ -1,12 +1,15 @@
-from django.test import override_settings
-from django.contrib.auth.models import Permission
+from io import StringIO
+
+from django.test import TestCase, override_settings
+from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from rest_framework import status
 from rest_framework.test import APITestCase
 
 from inventory.models import Warehouse
 from products.models import PriceLevel
-from quotations.models import QuotationTemplate
+from quotations.models import Quotation, QuotationTemplate
 
 from .models import Role, User
 
@@ -279,19 +282,37 @@ class RolePermissionAPITests(APITestCase):
         self.assertEqual(valid.status_code, status.HTTP_201_CREATED)
 
 
-class DemoUserSeedCommandTests(APITestCase):
+class DemoUserSeedCommandTests(TestCase):
+    def seed_demo(self, password="SeedTestPassword123!"):
+        output = StringIO()
+        call_command("seed_demo_users", password=password, stdout=output)
+        self.assertNotIn(password, output.getvalue())
+        return output.getvalue()
+
+    def seed_system(self):
+        output = StringIO()
+        call_command("seed_system_data", stdout=output)
+        return output.getvalue()
+
+    def user_snapshot(self, user):
+        return (
+            User.objects.values().get(pk=user.pk),
+            set(user.groups.values_list("pk", flat=True)),
+            set(user.user_permissions.values_list("pk", flat=True)),
+        )
+
     def test_command_creates_four_primary_users_without_duplicates(self):
-        User.objects.create_user(
+        legacy_demo = User.objects.create_user(
             username="demo_admin",
             email="admin.demo@idesem.local",
             password="OldPassword123!",
         )
-        User.objects.create_user(
+        legacy_admin = User.objects.create_user(
             username="admin",
             email="admin@seed.idesem.local",
             password="OldPassword123!",
         )
-        call_command("seed_demo_users")
+        self.seed_demo()
 
         self.assertEqual(
             Role.objects.filter(
@@ -301,7 +322,7 @@ class DemoUserSeedCommandTests(APITestCase):
         )
         cashier = User.objects.get(username="cajero")
         self.assertEqual(cashier.role.code, "C001")
-        self.assertTrue(cashier.check_password("Demo12345!"))
+        self.assertTrue(cashier.check_password("SeedTestPassword123!"))
         self.assertTrue(
             cashier.role.permissions.filter(
                 content_type__app_label="quotations",
@@ -320,7 +341,7 @@ class DemoUserSeedCommandTests(APITestCase):
         for username, role_code in expected_system_roles.items():
             seeded = User.objects.get(username=username)
             self.assertEqual(seeded.role.code, role_code)
-            self.assertTrue(seeded.check_password("Demo12345!"))
+            self.assertTrue(seeded.check_password("SeedTestPassword123!"))
         superadmin = User.objects.get(username="superadmin")
         self.assertTrue(superadmin.is_superuser)
         self.assertTrue(superadmin.is_staff)
@@ -343,12 +364,16 @@ class DemoUserSeedCommandTests(APITestCase):
 
         cashier.set_password("AnotherPassword123!")
         cashier.save()
-        call_command("seed_system_data")
+        before = self.user_snapshot(cashier)
+        self.seed_system()
+        self.seed_demo(password="DifferentSeedPassword123!")
 
         cashier.refresh_from_db()
         self.assertTrue(cashier.check_password("AnotherPassword123!"))
-        self.assertEqual(User.objects.filter(username__startswith="demo_").count(), 0)
-        self.assertFalse(User.objects.filter(username="admin").exists())
+        self.assertEqual(self.user_snapshot(cashier), before)
+        self.assertTrue(User.objects.filter(pk=legacy_demo.pk).exists())
+        self.assertTrue(User.objects.filter(pk=legacy_admin.pk).exists())
+        self.assertEqual(User.objects.count(), 6)
         self.assertEqual(
             User.objects.filter(username__in=expected_system_roles).count(),
             4,
@@ -363,3 +388,185 @@ class DemoUserSeedCommandTests(APITestCase):
             Warehouse.objects.filter(name__iexact="Principal").count(),
             1,
         )
+
+    def test_fresh_production_installation_creates_defaults_without_accounts(self):
+        self.assertIn("createsuperuser", self.seed_system())
+        self.assertEqual(User.objects.count(), 0)
+        self.assertEqual(Role.objects.count(), 4)
+        self.assertEqual(PriceLevel.objects.count(), 3)
+        self.assertEqual(Warehouse.objects.count(), 1)
+        self.assertEqual(QuotationTemplate.objects.filter(is_default=True).count(), 1)
+        self.seed_system()
+        self.assertEqual(User.objects.count(), 0)
+        self.assertEqual(Role.objects.count(), 4)
+        self.assertEqual(PriceLevel.objects.count(), 3)
+        self.assertEqual(Warehouse.objects.count(), 1)
+        self.assertEqual(QuotationTemplate.objects.count(), 1)
+
+    def test_fresh_demo_installation_creates_four_accounts_once(self):
+        self.seed_demo()
+        original = {user.pk: self.user_snapshot(user) for user in User.objects.all()}
+        self.assertEqual(len(original), 4)
+        self.seed_demo(password="NewSeedPassword123!")
+        self.assertEqual(
+            {user.pk: self.user_snapshot(user) for user in User.objects.all()}, original
+        )
+
+    def test_production_does_not_recreate_a_fully_personalized_seed_user(self):
+        self.seed_demo()
+        cashier = User.objects.get(username="cajero")
+        cashier.username = "Arlen"
+        cashier.email = "arlen@example.com"
+        cashier.save()
+        before = self.user_snapshot(cashier)
+        self.seed_system()
+        self.seed_system()
+        self.assertFalse(User.objects.filter(username="cajero").exists())
+        self.assertEqual(User.objects.count(), 4)
+        self.assertEqual(self.user_snapshot(cashier), before)
+
+    def test_renamed_seed_user_preserves_identity_and_commercial_relationships(self):
+        self.seed_demo()
+        cashier = User.objects.get(username="cajero")
+        custom_role = Role.objects.create(name="Ventas especiales", code="CUSTOM")
+        cashier.username = "Arlen"
+        cashier.first_name = "Arlen"
+        cashier.role = custom_role
+        cashier.is_active = False
+        cashier.set_password("ArlenPersonalPassword123!")
+        cashier.save()
+        group = Group.objects.create(name="Ventas")
+        cashier.groups.add(group)
+        cashier.user_permissions.add(Permission.objects.get(codename="view_quotation"))
+        quotation = Quotation.objects.create(client_name="Cliente", created_by=cashier)
+        before = self.user_snapshot(cashier)
+
+        for _ in range(2):
+            self.assertIn("correo localizado en [Arlen]", self.seed_system())
+            warning = self.seed_demo()
+            self.assertIn("Conflicto de identidad", warning)
+            self.assertIn("correo localizado en [Arlen]", warning)
+
+        self.assertEqual(User.objects.count(), 4)
+        self.assertFalse(User.objects.filter(username="cajero").exists())
+        self.assertEqual(self.user_snapshot(cashier), before)
+        quotation.refresh_from_db()
+        self.assertEqual(quotation.created_by_id, cashier.pk)
+        self.assertTrue(User.objects.get(pk=cashier.pk).check_password("ArlenPersonalPassword123!"))
+
+    def test_personalized_username_with_different_email_is_never_promoted(self):
+        user = User.objects.create_user(
+            username="superadmin",
+            email="personal@example.com",
+            password="PersonalPassword123!",
+            first_name="Cuenta personalizada",
+            is_active=False,
+        )
+        before = self.user_snapshot(user)
+
+        for _ in range(2):
+            warning = self.seed_demo()
+            self.assertIn("Conflicto de identidad", warning)
+            self.assertIn("username localizado en [superadmin]", warning)
+            self.assertIn("correo localizado en [ninguno]", warning)
+
+        self.seed_system()
+        self.assertEqual(self.user_snapshot(user), before)
+        self.assertEqual(User.objects.count(), 4)
+        self.assertFalse(User.objects.filter(is_superuser=True).exists())
+
+    def test_username_and_email_owned_by_different_users_are_not_merged(self):
+        username_owner = User.objects.create_user(
+            username="cajero", email="custom@example.com", password="PersonalPassword123!"
+        )
+        email_owner = User.objects.create_user(
+            username="Arlen", email="CAJERO@SEED.IDESEM.LOCAL", password="OtherPassword123!"
+        )
+        before = [self.user_snapshot(user) for user in (username_owner, email_owner)]
+
+        for _ in range(2):
+            production_warning = self.seed_system()
+            self.assertIn("username localizado en [cajero]", production_warning)
+            self.assertIn("correo localizado en [Arlen]", production_warning)
+            warning = self.seed_demo()
+            self.assertIn("username localizado en [cajero]", warning)
+            self.assertIn("correo localizado en [Arlen]", warning)
+
+        self.assertEqual(User.objects.count(), 5)
+        self.assertEqual(
+            [self.user_snapshot(user) for user in (username_owner, email_owner)], before
+        )
+
+    def test_identity_lookup_detects_case_variants_in_legacy_data(self):
+        user = User.objects.create_user(
+            username="Cajero", email="other@example.com", password="PersonalPassword123!"
+        )
+        User.objects.filter(pk=user.pk).update(email="CAJERO@SEED.IDESEM.LOCAL")
+        before = self.user_snapshot(user)
+        self.assertIn("username localizado en [Cajero]", self.seed_system())
+        self.assertIn("correo localizado en [Cajero]", self.seed_demo())
+        self.assertFalse(User.objects.filter(username="cajero").exists())
+        self.assertEqual(self.user_snapshot(user), before)
+
+    def test_existing_seed_role_and_commercial_configuration_are_preserved(self):
+        self.seed_demo()
+        cashier = User.objects.get(username="cajero")
+        role = cashier.role
+        role.name = "Caja personalizada"
+        role.description = "Configuración local"
+        role.is_active = False
+        role.save()
+        role.permissions.set([Permission.objects.get(codename="view_client")])
+        cashier.is_staff = True
+        cashier.is_active = False
+        cashier.save()
+        level = PriceLevel.objects.get(code="MAYORISTA")
+        level.name = "Mayoristas locales"
+        level.is_active = False
+        level.save()
+        warehouse = Warehouse.objects.get(code="PRINCIPAL")
+        warehouse.name = "Depósito local"
+        warehouse.is_active = False
+        warehouse.save()
+        template = QuotationTemplate.objects.get(is_default=True)
+        template.name = "Plantilla local"
+        template.save()
+        before = (
+            self.user_snapshot(cashier),
+            Role.objects.values().get(pk=role.pk),
+            set(role.permissions.values_list("pk", flat=True)),
+            PriceLevel.objects.values().get(pk=level.pk),
+            Warehouse.objects.values().get(pk=warehouse.pk),
+            QuotationTemplate.objects.values().get(pk=template.pk),
+        )
+
+        self.seed_system()
+        self.seed_demo(password="NewSeedPassword123!")
+
+        self.assertEqual(
+            (
+                self.user_snapshot(cashier),
+                Role.objects.values().get(pk=role.pk),
+                set(role.permissions.values_list("pk", flat=True)),
+                PriceLevel.objects.values().get(pk=level.pk),
+                Warehouse.objects.values().get(pk=warehouse.pk),
+                QuotationTemplate.objects.values().get(pk=template.pk),
+            ),
+            before,
+        )
+        self.assertEqual(QuotationTemplate.objects.count(), 1)
+
+    def test_conflicting_role_name_is_preserved_without_assigning_it(self):
+        custom_role = Role.objects.create(name="Cajero", code="PERSONALIZADO")
+        self.assertIn("Rol C001 omitido", self.seed_system())
+        self.assertIn("no existe el rol esperado C001", self.seed_demo())
+        self.assertFalse(Role.objects.filter(code="C001").exists())
+        self.assertFalse(User.objects.filter(username="cajero").exists())
+        self.assertEqual(Role.objects.get(pk=custom_role.pk).code, "PERSONALIZADO")
+
+    def test_demo_requires_explicit_password(self):
+        with self.assertRaises(CommandError):
+            call_command("seed_demo_users", stdout=StringIO())
+        with self.assertRaises(CommandError):
+            self.seed_demo(password=" ")
+        self.assertFalse(User.objects.exists())

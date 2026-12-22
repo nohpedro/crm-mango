@@ -222,8 +222,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "No se pudieron aplicar las migraciones." }
     & $Python manage.py collectstatic --noinput --verbosity 0
     if ($LASTEXITCODE -ne 0) { throw "No se pudieron preparar los archivos estaticos." }
+    Write-Step "Verificando roles y datos comerciales iniciales"
+    # El comando de produccion solo crea configuraciones faltantes. Las cuentas
+    # demo se crean exclusivamente mediante seed_demo_users de forma manual.
     & $Python manage.py seed_system_data
-    if ($LASTEXITCODE -ne 0) { throw "No se pudieron verificar los datos iniciales." }
+    $SeedExitCode = $LASTEXITCODE
+    if ($SeedExitCode -ne 0) {
+        throw "seed_system_data fallo (codigo $SeedExitCode). Revisa el error de Django mostrado arriba antes de volver a iniciar el CRM."
+    }
     & $Python manage.py check
     if ($LASTEXITCODE -ne 0) { throw "La configuracion de Django contiene errores." }
 
@@ -261,6 +267,7 @@ try {
         Start-Process "http://localhost:$Port"
     }
     & $Python -m waitress --listen="0.0.0.0:$Port" --threads=8 config.wsgi:application
+    if ($LASTEXITCODE -ne 0) { throw "El servidor Waitress termino con codigo $LASTEXITCODE." }
 }
 finally {
     Pop-Location

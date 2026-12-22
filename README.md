@@ -45,25 +45,37 @@ http://localhost:8000/admin/
 
 ### Datos semilla
 
-Al iniciar el backend con Docker se cargan de forma idempotente el almacén
-`Principal`, los niveles `Mayorista`, `Minorista` y `Preferencial`, los roles
-del sistema y los cuatro usuarios principales: `cajero`, `jefe`,
-`configuraciones` y `superadmin`.
-
-La contraseña inicial de las cuentas nuevas es `Demo12345!`. También se puede
-ejecutar manualmente:
+En producción, el iniciador de Windows ejecuta `seed_system_data` después de
+las migraciones. También se puede ejecutar manualmente para inicializar los
+roles, niveles de precio, almacén principal y plantilla de cotización faltantes:
 
 ```bash
 cd backend
 python manage.py seed_system_data
 ```
 
-El comando no duplica registros ni reemplaza la contraseña de una cuenta que
-ya existe. Para restablecer las contraseñas de prueba:
+Las configuraciones existentes se respetan, incluidas las personalizaciones de
+roles y permisos. El comando emite avisos si detecta conflictos con identidades
+de demostración y conserva las cuentas existentes.
+
+En una instalación nueva, crea el primer administrador con tus propias
+credenciales mediante el comando interactivo:
 
 ```bash
-python manage.py seed_system_data --reset-passwords
+python manage.py createsuperuser
 ```
+
+Para crear las cuatro cuentas de demostración (`cajero`, `jefe`,
+`configuraciones` y `superadmin`) en una base de datos exclusiva de pruebas:
+
+```bash
+python manage.py seed_demo_users --password "<contraseña elegida para pruebas>"
+```
+
+Se requiere una contraseña explícita para las cuentas nuevas. Las cuentas
+existentes se conservan aunque hayan cambiado de nombre de usuario, correo,
+rol o contraseña. La opción automática `--reset-passwords` se retiró.
+Usa `python manage.py changepassword <usuario>` para un cambio individual autorizado.
 
 ### Datos masivos para pruebas manuales
 
