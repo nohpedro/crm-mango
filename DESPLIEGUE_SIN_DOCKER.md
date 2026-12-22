@@ -74,7 +74,22 @@ desde Microsoft Store y ejecuta nuevamente el configurador.
 
 El configurador crea el entorno virtual, instala las dependencias, compila la
 interfaz, aplica las migraciones y carga únicamente las semillas idempotentes del
-sistema. No elimina ni reemplaza datos existentes.
+sistema (roles y configuraciones comerciales faltantes). Conserva usuarios,
+roles personalizados, permisos y configuraciones existentes.
+
+En una instalación nueva, después de configurar el CRM, abre PowerShell en la
+raíz del proyecto y crea el primer administrador de forma interactiva:
+
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe manage.py createsuperuser
+```
+
+Introduce un nombre de usuario, correo y contraseña propios. Con esa cuenta
+podrás administrar los demás usuarios y asignarles sus roles desde el CRM.
+El paso se realiza una sola vez si la instalación aún carece de administrador.
+En el arranque diario se verifican los datos iniciales y se informa de los
+conflictos de identidad; las cuentas y contraseñas se mantienen.
 
 ## Inicio diario
 
@@ -120,6 +135,52 @@ production/runtime/backups/pre-update-FECHA-HORA/
 
 El resultado de la ultima actualizacion queda registrado en
 `production/runtime/last-update.txt`.
+
+### Corrección de la inicialización de usuarios
+
+La versión anterior buscaba las cuentas semilla por nombre de usuario; al
+renombrar una cuenta y conservar su correo, el siguiente arranque podía
+intentar crear otra cuenta con ese mismo correo único. El comando
+`seed_system_data` ahora prepara únicamente roles y configuraciones faltantes.
+`seed_demo_users --password ...` queda reservado para bases de pruebas.
+Ambos comandos informan de los conflictos de nombre de usuario y correo.
+
+**Aplicación manual del parche**
+
+1. Detén el CRM con Ctrl+C y conserva una copia de seguridad siguiendo
+   la sección de respaldos de este documento.
+2. Guarda copias de los archivos que vas a reemplazar:
+   - `backend/users/management/commands/seed_demo_users.py`
+   - `backend/users/management/commands/seed_system_data.py`
+   - `backend/users/demo_data.py`
+   - `production/start-production.ps1`
+3. Copia los cuatro archivos corregidos en sus mismas rutas. El parche utiliza
+   el modelo y esquema de datos existentes.
+4. Ejecuta las pruebas antes de desplegar, desde una copia de desarrollo que
+   incluya los archivos corregidos y `backend/users/tests.py` actualizado.
+   Django crea una base de prueba SQLite aislada en memoria con la configuración
+   actual del proyecto:
+
+   ```powershell
+   Set-Location backend
+   .\.venv\Scripts\python.exe manage.py test users.tests.DemoUserSeedCommandTests
+   .\.venv\Scripts\python.exe manage.py test users
+   ```
+
+5. En el servidor inicia el CRM de la forma habitual. Si aparece una
+   advertencia que identifica dos cuentas en conflicto, revisa esas cuentas
+   desde la administración del CRM. El arranque conserva sus datos. Si el
+   comando devuelve un error, PowerShell detiene el arranque y muestra el
+   código de salida y el diagnóstico de Django.
+
+**Reversión**
+
+Con el CRM detenido, restaura los archivos de código guardados en el paso 2.
+El cambio no requiere revertir migraciones ni restaurar la base de datos.
+La versión anterior puede volver a producir el conflicto de correo y modificar
+o eliminar usuarios durante su inicialización. Antes de arrancar con ese
+código, deshabilita su llamada automática a `seed_system_data` en
+`production/start-production.ps1` hasta instalar de nuevo la corrección.
 
 ## Mantener siempre la misma URL
 

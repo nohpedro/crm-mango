@@ -1,4 +1,4 @@
-"""Roles y usuarios iniciales del CRM IDESEM."""
+"""Roles iniciales del CRM IDESEM y cuentas opcionales de demostración."""
 
 
 ROLE_DEFINITIONS = (
@@ -156,15 +156,4 @@ SEED_USERS = (
         "is_staff": True,
         "is_superuser": True,
     },
-)
-
-
-LEGACY_SEED_USERNAMES = (
-    "admin",
-    "inventarios",
-    "demo_admin",
-    "demo_comercial",
-    "demo_catalogo",
-    "demo_inventario",
-    "demo_consulta",
 )
